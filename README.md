@@ -1,98 +1,150 @@
-# OSPFv2 path selection and automatic failover
+# OSPFv2 Path Selection with Link Failover (Packet Tracer)
 
-**Cisco Packet Tracer · 4 Cisco 2911 routers · 2 PCs · Area 0**
+## Objective
 
-What happens when the primary path fails one hop away from HQ? I shut down the link between R2 and R4 while both of R1's neighbors stayed FULL. R1 switched to R3, then returned to R2 when I restored the link. The branch route's OSPF cost changed from **21 → 61 → 21**.
+Connect HQ and a branch using two paths, configure OSPF to prefer one path, then test what happens when the primary link fails and comes back up.
 
-![HQ and branch connected through two parallel paths, R2 above and R3 below](images/01-network-topology.png)
+## Topology
 
-[Packet Tracer lab](ospf-failover.pkt) · [Router configurations](config/) · [All 20 screenshots](images/) · [Repeat the test](#repeat-the-test)
+![Topology](images/01-network-topology.png)
 
-## Observed results
+- 4 x Routers (Cisco 2911): R1, R2, R3, R4
+- 2 x PCs: PC-HQ, PC-Branch
+- R1 connects HQ to both R2 and R3.
+- R4 connects the branch to both R2 and R3.
+- All four routers are in Area 0.
 
-R1's route to the branch LAN, `192.168.40.0/24`, changed as follows. Click any test result to inspect the output.
+## Port Assignment
 
-| Stage | Next hop on R1 | OSPF cost | PC-HQ test |
-|---|---|---:|---|
-| [Before OSPF](images/02-routing-table-before-ospf.png) | No matching route or default | — | [Gateway 4/4, branch 0/4](images/03-connectivity-before-ospf.png) |
-| [Equal-cost paths](images/05-ospf-ecmp.png) | 10.0.12.2 and 10.0.13.2 | 3 each | [Branch 4/4](images/07-connectivity-after-ospf.png) |
-| [Preferred path](images/09-primary-routing-table.png) | 10.0.12.2 | 21 | [Trace via R2](images/10-primary-traceroute.png) |
-| [R2–R4 link down](images/14-backup-routing-table.png) | 10.0.13.2 | 61 | [Trace via R3](images/15-backup-traceroute.png) · [Branch 4/4](images/16-connectivity-after-failure.png) |
-| [Link restored](images/19-primary-route-restored.png) | 10.0.12.2 | 21 | [Trace via R2](images/20-recovery-traceroute.png) |
+| Device | Port | IP Address | Connected To | OSPF Cost |
+|--------|------|------------|--------------|-----------|
+| R1 | G0/0 | 192.168.10.1/24 | PC-HQ | 1 |
+| R1 | G0/1 | 10.0.12.1/30 | R2 G0/1 | 10 |
+| R1 | G0/2 | 10.0.13.1/30 | R3 G0/2 | 30 |
+| R2 | G0/1 | 10.0.12.2/30 | R1 G0/1 | 10 |
+| R2 | G0/2 | 10.0.24.1/30 | R4 G0/2 | 10 |
+| R3 | G0/1 | 10.0.34.1/30 | R4 G0/1 | 30 |
+| R3 | G0/2 | 10.0.13.2/30 | R1 G0/2 | 30 |
+| R4 | G0/0 | 192.168.40.1/24 | PC-Branch | 1 |
+| R4 | G0/1 | 10.0.34.2/30 | R3 G0/1 | 30 |
+| R4 | G0/2 | 10.0.24.2/30 | R2 G0/2 | 10 |
 
-The ping test confirms reachability after convergence. I did not measure packet loss during the switch or how long convergence took.
+## PC Addressing
 
-## Why the route changed
+| PC | IP Address | Default Gateway |
+|----|------------|-----------------|
+| PC-HQ | 192.168.10.10/24 | 192.168.10.1 |
+| PC-Branch | 192.168.40.10/24 | 192.168.40.1 |
 
-With the [initial interface costs](images/06-ospf-interfaces.png), each path cost 1 + 1 + 1. R1 installed both next hops using equal-cost multipath (ECMP). I then [set the WAN costs](images/08-ospf-cost-configuration.png) on both ends of each link. The last unit of cost comes from R4's interface toward PC-Branch.
+## What I Configured
 
-| Path | Calculation | Total |
-|---|---|---:|
+1. Assigned IP addresses to the router interfaces and configured the default gateway on each PC.
+2. Configured OSPF process 1 on all four routers and advertised the networks in Area 0.
+3. Set the router IDs manually: R1 `1.1.1.1`, R2 `2.2.2.2`, R3 `3.3.3.3`, R4 `4.4.4.4`.
+4. Configured the links between routers as point-to-point.
+5. Configured `passive-interface G0/0` on R1 and R4.
+6. Tested both paths with the default cost, then changed the cost on both ends of each link:
+   - R1 to R2 and R2 to R4: `ip ospf cost 10`
+   - R1 to R3 and R3 to R4: `ip ospf cost 30`
+
+## Why
+
+- **Point-to-point:** each link connects only two routers, so there is no DR/BDR election.
+- **Passive interface:** R1 and R4 advertise the LANs without sending OSPF Hello packets to the PCs.
+- **OSPF cost:** both paths have the same number of hops. I changed the cost to make R2 the primary path and R3 the backup.
+
+## Results
+
+### Before (without OSPF)
+
+PC-HQ could ping its default gateway but could not reach PC-Branch.
+
+[R1's routing table](images/02-routing-table-before-ospf.png) had no route to `192.168.40.0/24` and no default route.
+
+![Ping before OSPF](images/03-connectivity-before-ospf.png)
+
+### After (with OSPF)
+
+R1 formed [FULL adjacencies with R2 and R3](images/04-ospf-neighbors.png). With the [default interface costs](images/06-ospf-interfaces.png), both paths to the branch had a cost of 3.
+
+R1 installed both next hops in the routing table. This is Equal-Cost Multi-Path (ECMP).
+
+![Two equal-cost routes to the branch](images/05-ospf-ecmp.png)
+
+[Ping from PC-HQ to PC-Branch](images/07-connectivity-after-ospf.png): 4 packets sent, 4 received, 0 lost.
+
+### After Changing the OSPF Cost
+
+I [changed the interface costs](images/08-ospf-cost-configuration.png) and checked the route to the branch again.
+
+| Path | Cost Calculation | Total Cost |
+|------|------------------|------------|
 | R1 → R2 → R4 → Branch LAN | 10 + 10 + 1 | 21 |
 | R1 → R3 → R4 → Branch LAN | 30 + 30 + 1 | 61 |
 
-![Failed link between R2 and R4, with both HQ links still up](images/11-link-failure-topology.png)
+The last 1 is the cost of G0/0 on R4.
 
-Compare R1's neighbors [before](images/04-ospf-neighbors.png) and [after the failure](images/13-ospf-neighbors-after-failure.png). Both adjacencies stayed FULL. R2 could still reach R1, but its direct link to R4 was down. OSPF flooded the topology change through area 0, and R1 recalculated its shortest path through R3.
+R1 installed only the route through R2. I used [tracert from PC-HQ](images/10-primary-traceroute.png) to verify the path.
 
-## Addressing and configuration
+![Primary route through R2](images/09-primary-routing-table.png)
 
-All transit links use /30 and the OSPF point-to-point network type. The table lists the configured cost in each direction.
+## Tests
 
-| Link | First endpoint | Second endpoint | Cost |
-|---|---|---|---:|
-| R1–R2 | R1 G0/1 · 10.0.12.1 | R2 G0/1 · 10.0.12.2 | 10 |
-| R2–R4 | R2 G0/2 · 10.0.24.1 | R4 G0/2 · 10.0.24.2 | 10 |
-| R1–R3 | R1 G0/2 · 10.0.13.1 | R3 G0/2 · 10.0.13.2 | 30 |
-| R3–R4 | R3 G0/1 · 10.0.34.1 | R4 G0/1 · 10.0.34.2 | 30 |
+### 1. Link Failover
 
-| Host | IPv4 address | Gateway |
-|---|---|---|
-| PC-HQ | 192.168.10.10/24 | R1 G0/0 · 192.168.10.1 |
-| PC-Branch | 192.168.40.10/24 | R4 G0/0 · 192.168.40.1 |
+- Shut down [G0/2 on R2](images/12-interface-shutdown.png) using `shutdown`.
+- The link between R2 and R4 went down.
+- [Both neighbors on R1](images/13-ospf-neighbors-after-failure.png) stayed FULL.
+- R1 changed the next hop from `10.0.12.2` to `10.0.13.2`. The cost changed from 21 to 61.
+- [Traceroute](images/15-backup-traceroute.png) showed that traffic went through R3.
+- [Ping after failover](images/16-connectivity-after-failure.png): 4 packets sent, 4 received, 0 lost.
 
-All routers run OSPF process 1. R1 and R4 advertise their LANs with G0/0 set to passive, so they send no OSPF Hellos toward the PCs.
+![Link failure between R2 and R4](images/11-link-failure-topology.png)
 
-**Running configurations and router IDs**  
-[R1 HQ · 1.1.1.1](config/R1.txt) · [R2 Primary · 2.2.2.2](config/R2.txt) · [R3 Backup · 3.3.3.3](config/R3.txt) · [R4 Branch · 4.4.4.4](config/R4.txt)
+![Backup route through R3](images/14-backup-routing-table.png)
 
-## Repeat the test
+### 2. Link Recovery
 
-1. Open the lab in Cisco Packet Tracer. Wait for R1 to form two FULL adjacencies. Confirm that the branch route uses 10.0.12.2 with metric 21.
-2. On R2, disable the interface toward R4. [Check the shutdown state](images/12-interface-shutdown.png).
+- Enabled [G0/2 on R2](images/17-link-recovery.png) again using `no shutdown`.
+- [R2 and R4](images/18-adjacency-restored.png) returned to the FULL state.
+- R1 selected the lower-cost route through R2 again.
+- [Traceroute from PC-HQ](images/20-recovery-traceroute.png) confirmed the original path.
 
-```text
-enable
-configure terminal
-interface GigabitEthernet0/2
- shutdown
-end
-show ip interface brief
-```
+![Primary route restored](images/19-primary-route-restored.png)
 
-3. On R1, run the following commands. Look for two FULL neighbors and a single branch route via 10.0.13.2 with metric 61.
+| Test | R2 G0/2 | Next Hop on R1 | Exit Interface | Cost |
+|------|---------|----------------|----------------|------|
+| Normal | Up | 10.0.12.2 | G0/1 | 21 |
+| Link failure | Down | 10.0.13.2 | G0/2 | 61 |
+| Link recovery | Up | 10.0.12.2 | G0/1 | 21 |
 
-```text
-show ip ospf neighbor
-show ip route ospf
-```
+I ran the ping after OSPF switched to R3. I did not measure packet loss during the switch.
 
-4. On PC-HQ, open **Desktop → Command Prompt**. The second hop should be 10.0.13.2.
+## Verification Commands
 
-```text
-ping 192.168.40.10
-tracert 192.168.40.10
-```
+- `show ip interface brief`
+- `show ip protocols`
+- `show ip ospf neighbor`
+- `show ip ospf interface brief`
+- `show ip route ospf`
+- `ping 192.168.40.10`
+- `tracert 192.168.40.10`
 
-5. Restore the link on R2 from privileged EXEC mode.
+## Device Configs
 
-```text
-configure terminal
-interface GigabitEthernet0/2
- no shutdown
-end
-show ip interface brief
-show ip ospf neighbor
-```
+- [R1 (HQ)](config/R1.txt)
+- [R2 (Primary)](config/R2.txt)
+- [R3 (Backup)](config/R3.txt)
+- [R4 (Branch)](config/R4.txt)
 
-6. Verify [G0/2 is up/up](images/17-link-recovery.png) and [R4 is FULL again](images/18-adjacency-restored.png). Repeat steps 3 and 4. R1 should prefer R2 again, and the second hop should return to 10.0.12.2.
+## What I Learned
+
+- OSPF can install more than one route to the same network when the costs are equal.
+- OSPF adds the outgoing interface costs along the path, including the interface connected to the destination LAN.
+- R1 can change its route even when both of its neighbors stay FULL. In this lab, the failed link was between R2 and R4.
+- When the link came back up, OSPF selected the lower-cost path again without any manual route changes.
+
+## Tools
+
+- Cisco Packet Tracer
+- [Packet Tracer Lab File](ospf-failover.pkt)
